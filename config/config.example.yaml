@@ -1,0 +1,76 @@
+# AutoClippingBot Configuration
+
+# Paths
+paths:
+  intro_video: "data/intro.mp4"
+  downloads_dir: "data/downloads"
+  processed_dir: "data/processed"
+  logs_dir: "logs"
+
+# Video Processing
+video:
+  # Output format for downloaded clips
+  output_format: "mp4"
+
+  # FFmpeg concat method (file-based concat with -c copy for no re-encoding)
+  concat_method: "file"
+
+  # Cleanup settings
+  cleanup:
+    enabled: true
+    # Delete files older than X days
+    max_age_days: 7
+    # Run cleanup every X hours
+    cleanup_interval_hours: 24
+
+# YouTube Upload Settings
+youtube:
+  # Default video privacy: "private", "public", or "unlisted"
+  default_privacy: "private"
+
+  # Default description template
+  description_template: |
+    Clip automatically extracted and uploaded.
+
+    Original VOD: {vod_url}
+    Timestamp: {timestamp}
+
+    #AutoClipped #Twitch
+
+  # Default category ID (20 = Gaming)
+  category_id: "20"
+
+  # Tags
+  default_tags:
+    - "Twitch"
+    - "Clip"
+    - "Highlights"
+
+# Telegram Bot Settings
+telegram:
+  # Command prefix
+  command_prefix: "/"
+
+  # Enable verbose logging in chat
+  verbose_mode: true
+
+  # Max concurrent downloads
+  max_concurrent_jobs: 2
+
+# Download Settings
+download:
+  # yt-dlp format selection (best quality)
+  format: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+
+  # Additional yt-dlp options
+  options:
+    no_warnings: false
+    quiet: false
+
+# Logging
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "logs/bot.log"
+  max_bytes: 10485760  # 10MB
+  backup_count: 5

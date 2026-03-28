@@ -1,0 +1,28 @@
+[Unit]
+Description=AutoClippingBot - Automated Twitch to YouTube clipping service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=REPLACE_WITH_YOUR_USERNAME
+Group=REPLACE_WITH_YOUR_USERNAME
+WorkingDirectory=REPLACE_WITH_PROJECT_PATH
+Environment="PATH=REPLACE_WITH_PROJECT_PATH/venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=REPLACE_WITH_PROJECT_PATH/venv/bin/python3 REPLACE_WITH_PROJECT_PATH/main.py
+
+# Restart policy
+Restart=always
+RestartSec=10
+
+# Security settings
+NoNewPrivileges=true
+PrivateTmp=true
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=autoclipping-bot
+
+[Install]
+WantedBy=multi-user.target
