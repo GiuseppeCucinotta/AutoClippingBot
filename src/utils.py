@@ -2,13 +2,12 @@
 Utility functions for file management, cleanup, and helpers.
 """
 
-import os
 import logging
 import time
+import shutil
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import List, Optional
-import psutil
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +70,7 @@ def get_disk_usage(path: str) -> dict:
         Dictionary with disk usage stats (total, used, free, percent)
     """
     try:
-        usage = psutil.disk_usage(path)
+        usage = shutil.disk_usage(path)
         return {
             'total': usage.total,
             'used': usage.used,
