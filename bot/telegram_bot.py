@@ -2,6 +2,7 @@
 Telegram bot for receiving clip commands and coordinating the processing pipeline.
 """
 import re
+import asyncio
 from pathlib import Path
 from typing import Optional
 from telegram import Update
@@ -9,25 +10,26 @@ from telegram.ext import (
     Application,
     CommandHandler,
     ContextTypes,
-    filters
 )
 
 import config
 from utils.logger import setup_logger
 from services.downloader import TwitchDownloader
 from services.video_processor import VideoProcessor
-from services.youtube_uploader import YouTubeUploader
 
 logger = setup_logger("TelegramBot")
 
+# Telegram file size limit for documents (50 MB)
+TELEGRAM_MAX_FILE_SIZE_MB = 50
+
+
 class ClippingBot:
-    """Telegram bot for automated Twitch-to-YouTube clipping."""
+    """Telegram bot for automated Twitch VOD clipping."""
 
     def __init__(self):
         """Initialize the bot and services."""
         self.downloader = TwitchDownloader()
         self.processor = VideoProcessor()
-        self.uploader = YouTubeUploader()
         self.app = None
 
         # Verify required dependencies
@@ -44,14 +46,16 @@ class ClippingBot:
         Returns:
             Configured Application instance
         """
-        # Create the Application
         self.app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
 
         # Register command handlers
         self.app.add_handler(CommandHandler("start", self.cmd_start))
         self.app.add_handler(CommandHandler("help", self.cmd_help))
-        self.app.add_handler(CommandHandler("clip", self.cmd_clip))
         self.app.add_handler(CommandHandler("status", self.cmd_status))
+        self.app.add_handler(CommandHandler("download", self.cmd_download))
+
+        # /clip is kept but currently disabled
+        self.app.add_handler(CommandHandler("clip", self.cmd_clip_disabled))
 
         # Log all errors
         self.app.add_error_handler(self.error_handler)
@@ -59,12 +63,15 @@ class ClippingBot:
         logger.info("Telegram bot application configured")
         return self.app
 
+    # ------------------------------------------------------------------
+    # Standard commands
+    # ------------------------------------------------------------------
+
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle the /start command."""
         welcome_message = (
             "🎬 *AutoClippingBot* ready!\n\n"
-            "I can download Twitch VOD segments, add an intro, "
-            "and upload them to YouTube automatically.\n\n"
+            "I can download Twitch VOD segments and send them directly to this chat.\n\n"
             "Use /help to see available commands."
         )
         await update.message.reply_text(welcome_message, parse_mode="Markdown")
@@ -73,13 +80,16 @@ class ClippingBot:
         """Handle the /help command."""
         help_message = (
             "📖 *Available Commands:*\n\n"
-            "/clip <URL> <TIME_RANGE> <TITLE>\n"
-            "   Download and upload a Twitch clip\n"
-            "   Example: `/clip https://twitch.tv/videos/12345 00:05:30-00:10:45 \"Epic Moment\"`\n\n"
-            "/status - Check bot status\n"
-            "/help - Show this help message\n\n"
-            "*Time Format:* HH:MM:SS or MM:SS\n"
-            "*Example:* 01:30:00-01:35:00 or 5:30-10:45"
+            "*/download* `<URL> <START-END> [PATH]`\n"
+            "   Download a VOD segment and receive it as a file\n"
+            "   • `URL` — Twitch or YouTube VOD URL\n"
+            "   • `START-END` — Time range, e.g. `01:30:00-01:35:00`\n"
+            "   • `PATH` — _(optional)_ custom output path; omit to use the default temp directory\n"
+            "   Example: `/download https://twitch.tv/videos/12345 00:05:30-00:10:45`\n\n"
+            "/status — Check bot status\n"
+            "/help — Show this help message\n\n"
+            "⏸ */clip* is currently disabled — coming soon!\n\n"
+            "*Time format:* `HH:MM:SS` or `MM:SS`"
         )
         await update.message.reply_text(help_message, parse_mode="Markdown")
 
@@ -89,28 +99,32 @@ class ClippingBot:
             "✅ *Bot Status: Running*\n\n"
             f"yt-dlp: {'✅' if self.downloader.verify_ytdlp_installed() else '❌'}\n"
             f"ffmpeg: {'✅' if self.processor.verify_ffmpeg_installed() else '❌'}\n"
-            f"Intro video: {'✅' if config.INTRO_VIDEO_PATH.exists() else '❌'}\n"
-            f"Temp directory: {config.TEMP_DIR}"
+            f"Temp directory: `{config.TEMP_DIR}`"
         )
         await update.message.reply_text(status_message, parse_mode="Markdown")
 
-    async def cmd_clip(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """
-        Handle the /clip command.
+    # ------------------------------------------------------------------
+    # /download command
+    # ------------------------------------------------------------------
 
-        Expected format: /clip <URL> <TIME_RANGE> <TITLE>
-        Example: /clip https://twitch.tv/videos/12345 00:05:30-00:10:45 "Epic Moment"
+    async def cmd_download(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Handle the /download command.
+
+        Expected format: /download <URL> <TIME_RANGE> [PATH]
+        Example: /download https://twitch.tv/videos/12345 00:05:30-00:10:45
+        Example: /download https://twitch.tv/videos/12345 00:05:30-00:10:45 /tmp/myclip.mp4
         """
         # Verify authorized chat
         chat_id = str(update.effective_chat.id)
         if config.TELEGRAM_CHAT_ID and chat_id != config.TELEGRAM_CHAT_ID:
-            logger.warning(f"Unauthorized clip request from chat_id: {chat_id}")
+            logger.warning(f"Unauthorized download request from chat_id: {chat_id}")
             await update.message.reply_text("❌ Unauthorized. This bot is private.")
             return
 
-        # Parse command arguments
+        # Parse arguments
         try:
-            url, time_range, title = self._parse_clip_command(context.args)
+            url, time_range, output_path = self._parse_download_command(context.args)
         except ValueError as e:
             await update.message.reply_text(
                 f"❌ Invalid command format.\n\n{str(e)}\n\n"
@@ -118,122 +132,138 @@ class ClippingBot:
             )
             return
 
-        logger.info(f"Received clip request - URL: {url}, Time: {time_range}, Title: {title}")
+        logger.info(f"Download request — URL: {url}, Time: {time_range}, Path: {output_path}")
 
-        # Send initial feedback
         status_msg = await update.message.reply_text(
-            f"✅ *Request received!*\n\n"
-            f"📥 Starting download of clip: *{title}*\n"
+            f"📥 *Downloading segment…*\n\n"
             f"⏱ Time range: `{time_range}`",
             parse_mode="Markdown"
         )
 
+        clip_path: Optional[Path] = None
         try:
-            # Step 1: Download the segment
-            await status_msg.edit_text(
-                f"📥 *Downloading segment...*\n\n"
-                f"Clip: *{title}*\n"
-                f"Time: `{time_range}`",
-                parse_mode="Markdown"
+            # Download the segment
+            clip_path = await asyncio.get_event_loop().run_in_executor(
+                None,
+                lambda: self.downloader.download_segment(url, time_range, output_path)
             )
-
-            clip_path = self.downloader.download_segment(url, time_range)
             logger.info(f"Downloaded clip: {clip_path}")
 
-            # Step 2: Process video (add intro)
+            file_size_mb = clip_path.stat().st_size / 1024 / 1024
+
+            if file_size_mb > TELEGRAM_MAX_FILE_SIZE_MB:
+                await status_msg.edit_text(
+                    f"⚠️ *File too large to send via Telegram*\n\n"
+                    f"Size: `{file_size_mb:.1f} MB` (limit: {TELEGRAM_MAX_FILE_SIZE_MB} MB)\n"
+                    f"Saved locally at: `{clip_path}`",
+                    parse_mode="Markdown"
+                )
+                return
+
             await status_msg.edit_text(
-                f"🎬 *Processing video...*\n\n"
-                f"Adding intro to clip\n"
-                f"(No re-encoding - fast!)",
+                f"📤 *Uploading to chat…*\n\n"
+                f"Size: `{file_size_mb:.1f} MB`",
                 parse_mode="Markdown"
             )
 
-            final_video = self.processor.add_intro_to_clip(clip_path)
-            logger.info(f"Processed video: {final_video}")
+            # Send file
+            with open(clip_path, "rb") as video_file:
+                await update.message.reply_document(
+                    document=video_file,
+                    filename=clip_path.name,
+                    caption=(
+                        f"🎬 Clip ready!\n"
+                        f"⏱ `{time_range}`"
+                    ),
+                    parse_mode="Markdown"
+                )
 
-            # Step 3: Upload to YouTube
-            await status_msg.edit_text(
-                f"📤 *Uploading to YouTube...*\n\n"
-                f"Title: *{title}*\n"
-                f"This may take a few minutes...",
-                parse_mode="Markdown"
-            )
-
-            description = f"Clip from Twitch VOD\nTime: {time_range}\n\nAutomatically processed by AutoClippingBot"
-            youtube_url = self.uploader.upload_video(
-                final_video,
-                title,
-                description=description
-            )
-            logger.info(f"Uploaded to YouTube: {youtube_url}")
-
-            # Step 4: Success message
-            await status_msg.edit_text(
-                f"✅ *Upload complete!*\n\n"
-                f"🎥 Title: *{title}*\n"
-                f"🔗 URL: {youtube_url}\n\n"
-                f"Video is now available on YouTube!",
-                parse_mode="Markdown"
-            )
-
-            # Optional: Clean up processed files immediately
-            try:
-                clip_path.unlink()
-                final_video.unlink()
-                logger.info("Cleaned up temporary files")
-            except Exception as e:
-                logger.warning(f"Failed to clean up temporary files: {e}")
+            await status_msg.delete()
+            logger.info(f"Sent clip to chat: {clip_path.name}")
 
         except Exception as e:
             error_msg = str(e)
-            logger.error(f"Error processing clip: {error_msg}", exc_info=True)
-
+            logger.error(f"Error during download: {error_msg}", exc_info=True)
             await status_msg.edit_text(
-                f"❌ *Error processing clip*\n\n"
-                f"An error occurred: {error_msg}\n\n"
-                f"Please check the logs or try again.",
+                f"❌ *Download failed*\n\n"
+                f"`{error_msg}`\n\n"
+                "Please check the URL and time range, then try again.",
                 parse_mode="Markdown"
             )
+        finally:
+            # Clean up only when no custom path was requested (temp files)
+            if clip_path and clip_path.exists() and output_path is None:
+                try:
+                    clip_path.unlink()
+                    logger.info(f"Cleaned up temp file: {clip_path}")
+                except Exception as cleanup_err:
+                    logger.warning(f"Failed to clean up temp file: {cleanup_err}")
 
-    def _parse_clip_command(self, args: list) -> tuple:
+    def _parse_download_command(self, args: list) -> tuple:
         """
-        Parse /clip command arguments.
+        Parse /download command arguments.
 
         Args:
             args: List of command arguments
 
         Returns:
-            Tuple of (url, time_range, title)
+            Tuple of (url, time_range, output_path)
+            output_path is None when not provided (uses default temp dir)
 
         Raises:
             ValueError: If arguments are invalid
         """
-        if len(args) < 3:
+        if not args or len(args) < 2:
             raise ValueError(
                 "Not enough arguments.\n"
-                "Expected: /clip <URL> <TIME_RANGE> <TITLE>"
+                "Expected: `/download <URL> <START-END> [PATH]`"
             )
 
         url = args[0]
         time_range = args[1]
-        title = " ".join(args[2:]).strip('"').strip("'")
+        output_path = args[2] if len(args) >= 3 else None
 
         # Validate URL
-        if not re.match(r'https?://(www\.)?(twitch\.tv|youtube\.com)', url):
+        if not re.match(r'https?://(www\.)?(twitch\.tv|youtube\.com|youtu\.be)', url):
             raise ValueError("Invalid URL. Must be a Twitch or YouTube URL.")
 
         # Validate time range format
         if not re.match(r'^\d{1,2}:\d{2}(:\d{2})?-\d{1,2}:\d{2}(:\d{2})?$', time_range):
             raise ValueError(
                 "Invalid time range format.\n"
-                "Expected: HH:MM:SS-HH:MM:SS or MM:SS-MM:SS"
+                "Expected: `HH:MM:SS-HH:MM:SS` or `MM:SS-MM:SS`"
             )
 
-        # Validate title
-        if not title or len(title) > 100:
-            raise ValueError("Title must be between 1 and 100 characters.")
+        return url, time_range, output_path
 
-        return url, time_range, title
+    # ------------------------------------------------------------------
+    # /clip — disabled, kept for future use
+    # ------------------------------------------------------------------
+
+    async def cmd_clip_disabled(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        /clip is currently disabled.
+        The upload pipeline will be wired up when the destination platform is decided.
+        """
+        await update.message.reply_text(
+            "⏸ */clip* is currently disabled.\n\n"
+            "The upload feature is being reworked. Stay tuned!",
+            parse_mode="Markdown"
+        )
+
+    # NOTE: The original /clip implementation is preserved below for reference.
+    # It will be re-enabled and adapted once the upload destination is confirmed.
+    #
+    # async def cmd_clip(self, update, context):
+    #     url, time_range, title = self._parse_clip_command(context.args)
+    #     clip_path = self.downloader.download_segment(url, time_range)
+    #     final_video = self.processor.add_intro_to_clip(clip_path)
+    #     youtube_url = self.uploader.upload_video(final_video, title, ...)
+    #     await update.message.reply_text(f"✅ Uploaded: {youtube_url}")
+
+    # ------------------------------------------------------------------
+    # Error handler
+    # ------------------------------------------------------------------
 
     async def error_handler(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle errors in the telegram bot."""

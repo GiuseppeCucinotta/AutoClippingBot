@@ -23,10 +23,29 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-# YouTube Configuration
-YOUTUBE_CLIENT_SECRETS = os.getenv("YOUTUBE_CLIENT_SECRETS_FILE", "client_secrets.json")
+# YouTube Configuration (kept for future use)
+YOUTUBE_CLIENT_SECRETS = os.getenv("YOUTUBE_CLIENT_SECRETS_FILE", "config/client_secrets.json")
 YOUTUBE_DEFAULT_CATEGORY = os.getenv("YOUTUBE_DEFAULT_CATEGORY", "20")  # Gaming
 YOUTUBE_DEFAULT_PRIVACY = os.getenv("YOUTUBE_DEFAULT_PRIVACY", "private")  # private or public
+
+# Video Encoding
+VIDEO_CODEC = os.getenv("VIDEO_CODEC", "h264")       # libx264 encoder alias
+AUDIO_CODEC = os.getenv("AUDIO_CODEC", "aac")
+
+# Video bitrate per resolution (in Mbit/s).
+# yt-dlp selects the best available quality; the downloaded file is then
+# re-encoded to these specs via ffmpeg post-processing.
+VIDEO_BITRATE_1080P = os.getenv("VIDEO_BITRATE_1080P", "4M")   # 4 Mbps
+VIDEO_BITRATE_720P  = os.getenv("VIDEO_BITRATE_720P",  "2M")   # 2 Mbps
+VIDEO_BITRATE_360P  = os.getenv("VIDEO_BITRATE_360P",  "600K") # 0.6 Mbps
+
+# Resolution -> bitrate lookup used by the downloader
+RESOLUTION_BITRATE_MAP: dict = {
+    2160: VIDEO_BITRATE_1080P,  # treat 4K as 1080p cap
+    1080: VIDEO_BITRATE_1080P,
+    720:  VIDEO_BITRATE_720P,
+    360:  VIDEO_BITRATE_360P,
+}
 
 # Video Processing
 INTRO_VIDEO_PATH = Path(os.getenv("INTRO_VIDEO_PATH", "data/intro.mp4"))
@@ -48,11 +67,5 @@ def validate_config():
 
     if not TELEGRAM_CHAT_ID:
         errors.append("TELEGRAM_CHAT_ID is not set")
-
-    if not Path(YOUTUBE_CLIENT_SECRETS).exists():
-        errors.append(f"YouTube client secrets file not found: {YOUTUBE_CLIENT_SECRETS}")
-
-    if not INTRO_VIDEO_PATH.exists():
-        errors.append(f"Intro video not found: {INTRO_VIDEO_PATH}")
 
     return errors
